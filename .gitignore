@@ -1,0 +1,43 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Mm]emoryCaptures/
+UserSettings/
+
+# Addressables
+Assets/AddressableAssetsData/*/*.bin*
+
+# Visual Studio / Rider
+.vscode/
+.idea/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Unity cache
+.DS_Store
+*.apk
+*.aab
+*.ipa
+
+# Generated meta for build artifacts
+sysinfo.txt
+
+# Large local-only content (keep out of git)
+Assets/Resources/CardCovers/**
+!Assets/Resources/CardCovers/.gitkeep
+Assets/Graphics/Audios/**/*.flac

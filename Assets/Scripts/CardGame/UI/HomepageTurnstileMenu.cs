@@ -13,11 +13,13 @@ namespace CardGame.UI
     /// </summary>
     public class HomepageTurnstileMenu : MonoBehaviour
     {
+        private const string CardPacksManifestResourcePath = "CardCoversManifest";
         private float tileAnimDuration = 0.7f;
         private float screenInDelay = 0.2f;
         private float screenInDuration = 0.7f;
         private float screenOutDuration = 0.7f;
         private float tileInDuration = 0.7f;
+        private const float ScreenOutTileReturnDelay = 0.3f;
         private const float ScreenHiddenRotY = -70f;
         private const float ScreenHiddenZ = 500f;
         private const float SharedTurnstileAxisOffsetPx = 150f;
@@ -27,6 +29,9 @@ namespace CardGame.UI
         private CanvasGroup overlayGroup;
         private RectTransform homeCanvasRect;
         private RectTransform phoneContainer;
+        private RectTransform loaderDotsRoot;
+        private readonly List<RectTransform> loaderDots = new List<RectTransform>();
+        private Coroutine loaderCoroutine;
         private RectTransform tilesGrid;
         private RectTransform appListPanel;
         private RectTransform appScreen;
@@ -44,13 +49,28 @@ namespace CardGame.UI
         private GridLayoutGroup cardPackGridLayout;
         private ScrollRect cardPackGridScroll;
         private Text cardPackHintText;
+        private InputField cardPackSearchInput;
+        private Text cardPackFilterButtonText;
+        private Text cardPackSortButtonText;
+        private Text cardPackResetQueryButtonText;
         private RectTransform cardPackDetailPanel;
         private RectTransform cardPackDetailViewport;
         private RectTransform cardPackDetailContent;
         private ScrollRect cardPackDetailScroll;
         private Text cardPackDetailTitle;
+        private Text cardPackDetailPageText;
+        private InputField cardPackDetailAliasInput;
+        private Text cardPackDetailFavoriteButtonText;
+        private Text cardPackDetailHideButtonText;
+        private Text cardPackDetailResetButtonText;
+        private RectTransform cardPackDetailLeftTapZone;
+        private RectTransform cardPackDetailRightTapZone;
         private RectTransform previewOverlay;
         private Image previewOverlayImage;
+        private Image previewOverlayTransitionImage;
+        private Text previewOverlayPageText;
+        private Button previewOverlayPrevButton;
+        private Button previewOverlayNextButton;
         private RectTransform linkGamePanel;
         private RectTransform starGamePanel;
         private Text linkScoreText;
@@ -61,6 +81,9 @@ namespace CardGame.UI
         private Text hubMainName;
         private Text hubTabs;
         private readonly List<Text> hubListItems = new List<Text>();
+        private Image hubPanoramaBg;
+        private Text hubNowPlayingText;
+        private Coroutine hubMarqueeCoroutine;
         private Button appActionButton;
         private Text appActionLabel;
         private Button backButton;
@@ -119,19 +142,42 @@ namespace CardGame.UI
         private readonly List<bool> starSuppressClick = new List<bool>();
         private readonly Dictionary<int, string> starTypeImagePaths = new Dictionary<int, string>();
         private readonly List<CardPackEntry> cardPacks = new List<CardPackEntry>();
+        private readonly List<CardPackEntry> filteredCardPacks = new List<CardPackEntry>();
         private bool cardPacksLoaded;
+        private bool cardPackMetadataLoaded;
         private readonly List<string> allCardImagePaths = new List<string>();
+        private readonly Dictionary<string, CardPackMetadata> cardPackMetadataByKey = new Dictionary<string, CardPackMetadata>();
         private readonly Dictionary<string, Sprite> spriteCache = new Dictionary<string, Sprite>();
         private int cardPackGridLoadedCount;
         private bool cardPackGridLoading;
+        private int cardPackSpriteLoadSuccessCount;
+        private int cardPackSpriteLoadFailCount;
+        private float cardPackLastRenderStartTime;
+        private float cardPackLastRenderCostMs;
+        private float cardPackLastGridLoadRequestTime;
+        private const float CardPackGridLoadDebounceSeconds = 0.08f;
         private CardPackEntry currentDetailPack;
         private int cardPackDetailLoadedCount;
         private bool cardPackDetailLoading;
+        private bool cardPackDetailDragging;
+        private Coroutine cardPackDetailSnapCoroutine;
+        private Coroutine cardPackDetailEdgeBounceCoroutine;
+        private float cardPackGridSavedNormalizedPos = 1f;
         private const int CardPackGridPageSize = 36;
+        private const int CardPackInitialRenderCount = 12;
         private const int CardPackDetailPageSize = 12;
         private const int SpriteCacheLimit = 512;
         private readonly Queue<string> spriteCacheOrder = new Queue<string>();
         private const float LongPressDuration = 0.35f;
+        private const float PreviewSwipeThreshold = 56f;
+        private int currentPreviewIndex = -1;
+        private Vector2 previewSwipeStartPos;
+        private Coroutine previewTransitionCoroutine;
+        private const string CardPackMetadataPrefsKey = "CardPackMetadata.v1";
+        private int cardPackMetadataRevision;
+        private string cardPackSearchQuery = string.Empty;
+        private CardPackFilterMode cardPackFilterMode = CardPackFilterMode.All;
+        private CardPackSortMode cardPackSortMode = CardPackSortMode.Name;
 
         private enum MenuTarget
         {
@@ -149,6 +195,37 @@ namespace CardGame.UI
             public readonly List<string> Images = new List<string>();
         }
 
+        [System.Serializable]
+        private class CardPackMetadata
+        {
+            public string Key;
+            public string Alias;
+            public bool IsFavorite;
+            public bool IsHidden;
+            public int UpdatedOrder;
+        }
+
+        [System.Serializable]
+        private class CardPackMetadataStore
+        {
+            public int Revision;
+            public List<CardPackMetadata> Items = new List<CardPackMetadata>();
+        }
+
+        private enum CardPackFilterMode
+        {
+            All,
+            Favorites,
+            Hidden
+        }
+
+        private enum CardPackSortMode
+        {
+            Name,
+            Count,
+            Recent
+        }
+
         private enum SettingsPage
         {
             List,
@@ -162,6 +239,9 @@ namespace CardGame.UI
             public CanvasGroup Group;
             public Quaternion HomeRotation;
             public Vector2 HomePos;
+            public Vector2 HomePivot;
+            public Vector2 TurnstileHomePos;
+            public Vector2 TurnstilePivot;
             public Vector3 HomeScale;
             public Image Background;
             public Text Label;
@@ -199,10 +279,16 @@ namespace CardGame.UI
             EnsureEventSystem();
             BuildUI();
             CacheGameplayObjects();
+            Application.lowMemory += OnLowMemory;
             SetGameplayActive(false);
             SetupHomeState();
             ApplyResponsiveLayout(true);
             ResetAllTileVisualState();
+        }
+
+        private void OnDestroy()
+        {
+            Application.lowMemory -= OnLowMemory;
         }
 
         private void Update()
@@ -295,6 +381,8 @@ namespace CardGame.UI
             phoneContainer.pivot = new Vector2(0.5f, 0.5f);
             phoneContainer.sizeDelta = new Vector2(760f, 1280f);
             phoneContainer.anchoredPosition = Vector2.zero;
+
+            BuildLoader();
 
             tilesGrid = CreateRect("TilesGrid", phoneContainer);
             tilesGrid.anchorMin = new Vector2(0.5f, 0.5f);
@@ -423,6 +511,29 @@ namespace CardGame.UI
             ApplyVisualSettings();
         }
 
+        private void BuildLoader()
+        {
+            loaderDotsRoot = CreateRect("LoaderDots", phoneContainer);
+            loaderDotsRoot.anchorMin = new Vector2(0f, 1f);
+            loaderDotsRoot.anchorMax = new Vector2(1f, 1f);
+            loaderDotsRoot.offsetMin = new Vector2(18f, -18f);
+            loaderDotsRoot.offsetMax = new Vector2(-18f, -10f);
+            loaderDotsRoot.gameObject.SetActive(false);
+
+            loaderDots.Clear();
+            for (int i = 0; i < 5; i++)
+            {
+                var dot = CreateImage("Dot" + i, loaderDotsRoot, Color.white);
+                var rt = dot.rectTransform;
+                rt.anchorMin = new Vector2(0f, 0.5f);
+                rt.anchorMax = new Vector2(0f, 0.5f);
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.sizeDelta = new Vector2(6f, 6f);
+                rt.anchoredPosition = new Vector2(0f, 0f);
+                loaderDots.Add(rt);
+            }
+        }
+
         private void BuildNavigationHint()
         {
             var hintObj = new GameObject("NavHint", typeof(RectTransform), typeof(Image), typeof(Button));
@@ -517,6 +628,8 @@ namespace CardGame.UI
             appScreen.anchoredPosition = new Vector2(220f, 0f);
             Vector3 sp = appScreen.localPosition;
             appScreen.localPosition = new Vector3(sp.x, sp.y, 500f);
+            HideLoader();
+            StopHubMarquee();
         }
 
         private void BuildHubContent()
@@ -527,6 +640,13 @@ namespace CardGame.UI
             hubContent.offsetMin = new Vector2(26f, 130f);
             hubContent.offsetMax = new Vector2(-26f, -150f);
             hubContent.gameObject.SetActive(false);
+
+            hubPanoramaBg = CreateImage("HubPanoramaBg", hubContent, new Color(accentColor.r, accentColor.g, accentColor.b, 0.12f));
+            hubPanoramaBg.rectTransform.anchorMin = new Vector2(-0.35f, 0f);
+            hubPanoramaBg.rectTransform.anchorMax = new Vector2(1.35f, 1f);
+            hubPanoramaBg.rectTransform.offsetMin = new Vector2(0f, 0f);
+            hubPanoramaBg.rectTransform.offsetMax = new Vector2(0f, 0f);
+            hubPanoramaBg.rectTransform.anchoredPosition = new Vector2(120f, 0f);
 
             hubTitle = CreateText("HubTitle", hubContent, "音乐+视频", 28, TextAnchor.UpperLeft);
             hubTitle.rectTransform.anchorMin = new Vector2(0f, 1f);
@@ -569,6 +689,24 @@ namespace CardGame.UI
                 hubListItems.Add(item);
                 RegisterText(item);
             }
+
+            var nowPlayingLabel = CreateText("NowPlayingLabel", hubContent, "正在播放", 20, TextAnchor.LowerLeft);
+            nowPlayingLabel.rectTransform.anchorMin = new Vector2(0f, 0f);
+            nowPlayingLabel.rectTransform.anchorMax = new Vector2(1f, 0f);
+            nowPlayingLabel.rectTransform.pivot = new Vector2(0f, 0f);
+            nowPlayingLabel.rectTransform.anchoredPosition = new Vector2(0f, 56f);
+            nowPlayingLabel.rectTransform.sizeDelta = new Vector2(0f, 26f);
+            RegisterText(nowPlayingLabel);
+            RegisterMutedText(nowPlayingLabel);
+
+            hubNowPlayingText = CreateText("NowPlayingMarquee", hubContent, "Hotel California - Live On MTV 1994 Unplugged —— The Eagles", 26, TextAnchor.LowerLeft);
+            hubNowPlayingText.rectTransform.anchorMin = new Vector2(0f, 0f);
+            hubNowPlayingText.rectTransform.anchorMax = new Vector2(0f, 0f);
+            hubNowPlayingText.rectTransform.pivot = new Vector2(0f, 0f);
+            hubNowPlayingText.rectTransform.anchoredPosition = new Vector2(0f, 14f);
+            hubNowPlayingText.rectTransform.sizeDelta = new Vector2(980f, 34f);
+            RegisterText(hubNowPlayingText);
+            RegisterAccentText(hubNowPlayingText);
         }
 
         private void BuildSettingsPanel()
@@ -812,22 +950,73 @@ namespace CardGame.UI
             RegisterText(cardPackHintText);
             RegisterMutedText(cardPackHintText);
 
+            cardPackSearchInput = CreateInputField("CardPackSearch", cardPackPanel, "搜索卡牌包", 24);
+            var searchRt = cardPackSearchInput.GetComponent<RectTransform>();
+            searchRt.anchorMin = new Vector2(0f, 1f);
+            searchRt.anchorMax = new Vector2(1f, 1f);
+            searchRt.pivot = new Vector2(0f, 1f);
+            searchRt.offsetMin = new Vector2(0f, -86f);
+            searchRt.offsetMax = new Vector2(-294f, -44f);
+            cardPackSearchInput.onValueChanged.AddListener(value =>
+            {
+                cardPackSearchQuery = value ?? string.Empty;
+                RefreshCardPackGrid();
+            });
+
+            var filterBtn = CreateButton("CardPackFilterButton", cardPackPanel, "", new Color(0f, 0.54f, 0.82f, 0.32f));
+            var filterRt = filterBtn.GetComponent<RectTransform>();
+            filterRt.anchorMin = new Vector2(1f, 1f);
+            filterRt.anchorMax = new Vector2(1f, 1f);
+            filterRt.pivot = new Vector2(1f, 1f);
+            filterRt.anchoredPosition = new Vector2(-196f, -44f);
+            filterRt.sizeDelta = new Vector2(92f, 42f);
+            filterBtn.GetComponent<Button>().onClick.AddListener(() =>
+            {
+                cardPackFilterMode = (CardPackFilterMode)(((int)cardPackFilterMode + 1) % 3);
+                UpdateCardPackToolbarLabels();
+                RefreshCardPackGrid();
+            });
+            cardPackFilterButtonText = filterBtn.GetComponentInChildren<Text>();
+
+            var sortBtn = CreateButton("CardPackSortButton", cardPackPanel, "", new Color(0f, 0.54f, 0.82f, 0.32f));
+            var sortRt = sortBtn.GetComponent<RectTransform>();
+            sortRt.anchorMin = new Vector2(1f, 1f);
+            sortRt.anchorMax = new Vector2(1f, 1f);
+            sortRt.pivot = new Vector2(1f, 1f);
+            sortRt.anchoredPosition = new Vector2(-98f, -44f);
+            sortRt.sizeDelta = new Vector2(92f, 42f);
+            sortBtn.GetComponent<Button>().onClick.AddListener(() =>
+            {
+                cardPackSortMode = (CardPackSortMode)(((int)cardPackSortMode + 1) % 3);
+                UpdateCardPackToolbarLabels();
+                RefreshCardPackGrid();
+            });
+            cardPackSortButtonText = sortBtn.GetComponentInChildren<Text>();
+
+            var resetQueryBtn = CreateButton("CardPackResetQueryButton", cardPackPanel, "", new Color(0.52f, 0.18f, 0.18f, 0.38f));
+            var resetQueryRt = resetQueryBtn.GetComponent<RectTransform>();
+            resetQueryRt.anchorMin = new Vector2(1f, 1f);
+            resetQueryRt.anchorMax = new Vector2(1f, 1f);
+            resetQueryRt.pivot = new Vector2(1f, 1f);
+            resetQueryRt.anchoredPosition = new Vector2(0f, -44f);
+            resetQueryRt.sizeDelta = new Vector2(92f, 42f);
+            resetQueryBtn.GetComponent<Button>().onClick.AddListener(ClearCardPackQuery);
+            cardPackResetQueryButtonText = resetQueryBtn.GetComponentInChildren<Text>();
+
             var scrollObj = new GameObject("CardPackGridScroll", typeof(RectTransform), typeof(Image), typeof(ScrollRect));
             scrollObj.transform.SetParent(cardPackPanel, false);
             var scrollRt = scrollObj.GetComponent<RectTransform>();
             scrollRt.anchorMin = new Vector2(0f, 0f);
             scrollRt.anchorMax = new Vector2(1f, 1f);
             scrollRt.offsetMin = new Vector2(0f, 0f);
-            scrollRt.offsetMax = new Vector2(0f, -48f);
+            scrollRt.offsetMax = new Vector2(0f, -96f);
             var scrollImage = scrollObj.GetComponent<Image>();
             scrollImage.color = new Color(0f, 0f, 0f, 0.001f);
 
-            var viewportObj = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask));
+            var viewportObj = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
             viewportObj.transform.SetParent(scrollObj.transform, false);
             cardPackGridViewport = viewportObj.GetComponent<RectTransform>();
             Stretch(cardPackGridViewport);
-            viewportObj.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.001f);
-            viewportObj.GetComponent<Mask>().showMaskGraphic = false;
 
             var contentObj = new GameObject("Content", typeof(RectTransform), typeof(GridLayoutGroup), typeof(ContentSizeFitter));
             contentObj.transform.SetParent(viewportObj.transform, false);
@@ -876,21 +1065,68 @@ namespace CardGame.UI
             cardPackDetailTitle.rectTransform.sizeDelta = new Vector2(-36f, 40f);
             RegisterText(cardPackDetailTitle);
 
+            cardPackDetailPageText = CreateText("PageInfo", cardPackDetailPanel, "", 24, TextAnchor.UpperRight);
+            cardPackDetailPageText.rectTransform.anchorMin = new Vector2(0f, 1f);
+            cardPackDetailPageText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            cardPackDetailPageText.rectTransform.pivot = new Vector2(1f, 1f);
+            cardPackDetailPageText.rectTransform.anchoredPosition = new Vector2(-14f, -14f);
+            cardPackDetailPageText.rectTransform.sizeDelta = new Vector2(-36f, 34f);
+            RegisterText(cardPackDetailPageText);
+            RegisterMutedText(cardPackDetailPageText);
+
+            cardPackDetailAliasInput = CreateInputField("CardPackAliasInput", cardPackDetailPanel, "自定义名称", 24);
+            var detailAliasRt = cardPackDetailAliasInput.GetComponent<RectTransform>();
+            detailAliasRt.anchorMin = new Vector2(0f, 1f);
+            detailAliasRt.anchorMax = new Vector2(1f, 1f);
+            detailAliasRt.pivot = new Vector2(0f, 1f);
+            detailAliasRt.offsetMin = new Vector2(18f, -92f);
+            detailAliasRt.offsetMax = new Vector2(-338f, -54f);
+
+            var favoriteBtn = CreateButton("CardPackFavoriteButton", cardPackDetailPanel, "", new Color(0.84f, 0.58f, 0.12f, 0.42f));
+            var favoriteRt = favoriteBtn.GetComponent<RectTransform>();
+            favoriteRt.anchorMin = new Vector2(1f, 1f);
+            favoriteRt.anchorMax = new Vector2(1f, 1f);
+            favoriteRt.pivot = new Vector2(1f, 1f);
+            favoriteRt.anchoredPosition = new Vector2(-230f, -54f);
+            favoriteRt.sizeDelta = new Vector2(100f, 38f);
+            favoriteBtn.GetComponent<Button>().onClick.AddListener(ToggleCurrentCardPackFavorite);
+            cardPackDetailFavoriteButtonText = favoriteBtn.GetComponentInChildren<Text>();
+
+            var hideBtn = CreateButton("CardPackHideButton", cardPackDetailPanel, "", new Color(0.54f, 0.18f, 0.18f, 0.42f));
+            var hideRt = hideBtn.GetComponent<RectTransform>();
+            hideRt.anchorMin = new Vector2(1f, 1f);
+            hideRt.anchorMax = new Vector2(1f, 1f);
+            hideRt.pivot = new Vector2(1f, 1f);
+            hideRt.anchoredPosition = new Vector2(-122f, -54f);
+            hideRt.sizeDelta = new Vector2(100f, 38f);
+            hideBtn.GetComponent<Button>().onClick.AddListener(ToggleCurrentCardPackHidden);
+            cardPackDetailHideButtonText = hideBtn.GetComponentInChildren<Text>();
+
+            var resetBtn = CreateButton("CardPackResetButton", cardPackDetailPanel, "", new Color(0.22f, 0.22f, 0.22f, 0.72f));
+            var resetRt = resetBtn.GetComponent<RectTransform>();
+            resetRt.anchorMin = new Vector2(1f, 1f);
+            resetRt.anchorMax = new Vector2(1f, 1f);
+            resetRt.pivot = new Vector2(1f, 1f);
+            resetRt.anchoredPosition = new Vector2(-14f, -54f);
+            resetRt.sizeDelta = new Vector2(100f, 38f);
+            resetBtn.GetComponent<Button>().onClick.AddListener(ResetCurrentCardPackMetadata);
+            cardPackDetailResetButtonText = resetBtn.GetComponentInChildren<Text>();
+
+            cardPackDetailAliasInput.onEndEdit.AddListener(_ => SaveCurrentCardPackAlias());
+
             var detailScrollObj = new GameObject("DetailScroll", typeof(RectTransform), typeof(Image), typeof(ScrollRect));
             detailScrollObj.transform.SetParent(cardPackDetailPanel, false);
             var detailScrollRt = detailScrollObj.GetComponent<RectTransform>();
             detailScrollRt.anchorMin = new Vector2(0f, 0f);
             detailScrollRt.anchorMax = new Vector2(1f, 1f);
             detailScrollRt.offsetMin = new Vector2(0f, 0f);
-            detailScrollRt.offsetMax = new Vector2(0f, -62f);
+            detailScrollRt.offsetMax = new Vector2(0f, -104f);
             detailScrollObj.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.001f);
 
-            var detailViewportObj = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask));
+            var detailViewportObj = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D));
             detailViewportObj.transform.SetParent(detailScrollObj.transform, false);
             cardPackDetailViewport = detailViewportObj.GetComponent<RectTransform>();
             Stretch(cardPackDetailViewport);
-            detailViewportObj.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.001f);
-            detailViewportObj.GetComponent<Mask>().showMaskGraphic = false;
 
             cardPackDetailContent = CreateRect("Content", detailViewportObj.transform);
             cardPackDetailContent.anchorMin = new Vector2(0f, 0f);
@@ -906,7 +1142,59 @@ namespace CardGame.UI
             cardPackDetailScroll.viewport = cardPackDetailViewport;
             cardPackDetailScroll.content = cardPackDetailContent;
             cardPackDetailScroll.scrollSensitivity = 20f;
-            cardPackDetailScroll.onValueChanged.AddListener(_ => TryLoadNextCardPackDetailPage());
+            cardPackDetailScroll.onValueChanged.AddListener(_ =>
+            {
+                TryLoadNextCardPackDetailPage();
+                UpdateCardPackDetailPageInfo();
+            });
+
+            var detailScrollTrigger = detailScrollObj.AddComponent<EventTrigger>();
+            var dragBegin = new EventTrigger.Entry { eventID = EventTriggerType.BeginDrag };
+            dragBegin.callback.AddListener(_ =>
+            {
+                cardPackDetailDragging = true;
+                if (cardPackDetailSnapCoroutine != null)
+                {
+                    StopCoroutine(cardPackDetailSnapCoroutine);
+                    cardPackDetailSnapCoroutine = null;
+                }
+            });
+            detailScrollTrigger.triggers.Add(dragBegin);
+
+            var dragEnd = new EventTrigger.Entry { eventID = EventTriggerType.EndDrag };
+            dragEnd.callback.AddListener(_ =>
+            {
+                cardPackDetailDragging = false;
+                SnapCardPackDetailToNearestPage();
+            });
+            detailScrollTrigger.triggers.Add(dragEnd);
+
+            cardPackDetailLeftTapZone = CreateRect("LeftTapZone", detailScrollObj.transform);
+            cardPackDetailLeftTapZone.anchorMin = new Vector2(0f, 0f);
+            cardPackDetailLeftTapZone.anchorMax = new Vector2(0f, 1f);
+            cardPackDetailLeftTapZone.pivot = new Vector2(0f, 0.5f);
+            cardPackDetailLeftTapZone.sizeDelta = new Vector2(84f, 0f);
+            cardPackDetailLeftTapZone.anchoredPosition = Vector2.zero;
+            var leftTapImage = cardPackDetailLeftTapZone.gameObject.AddComponent<Image>();
+            leftTapImage.color = new Color(1f, 1f, 1f, 0.001f);
+            var leftTapButton = cardPackDetailLeftTapZone.gameObject.AddComponent<Button>();
+            leftTapButton.targetGraphic = leftTapImage;
+            leftTapButton.onClick.AddListener(() => ChangeCardPackDetailPage(-1));
+
+            cardPackDetailRightTapZone = CreateRect("RightTapZone", detailScrollObj.transform);
+            cardPackDetailRightTapZone.anchorMin = new Vector2(1f, 0f);
+            cardPackDetailRightTapZone.anchorMax = new Vector2(1f, 1f);
+            cardPackDetailRightTapZone.pivot = new Vector2(1f, 0.5f);
+            cardPackDetailRightTapZone.sizeDelta = new Vector2(84f, 0f);
+            cardPackDetailRightTapZone.anchoredPosition = Vector2.zero;
+            var rightTapImage = cardPackDetailRightTapZone.gameObject.AddComponent<Image>();
+            rightTapImage.color = new Color(1f, 1f, 1f, 0.001f);
+            var rightTapButton = cardPackDetailRightTapZone.gameObject.AddComponent<Button>();
+            rightTapButton.targetGraphic = rightTapImage;
+            rightTapButton.onClick.AddListener(() => ChangeCardPackDetailPage(1));
+
+            UpdateCardPackToolbarLabels();
+            UpdateCurrentCardPackActionState();
         }
 
         private void BuildPreviewOverlay()
@@ -933,6 +1221,76 @@ namespace CardGame.UI
             imageRt.anchoredPosition = new Vector2(0f, -20f);
             previewOverlayImage.preserveAspect = true;
 
+            previewOverlayTransitionImage = CreateImage("PreviewTransitionImage", previewOverlay, Color.white);
+            var transitionRt = previewOverlayTransitionImage.rectTransform;
+            transitionRt.anchorMin = new Vector2(0.5f, 0.5f);
+            transitionRt.anchorMax = new Vector2(0.5f, 0.5f);
+            transitionRt.pivot = new Vector2(0.5f, 0.5f);
+            transitionRt.sizeDelta = new Vector2(760f, 980f);
+            transitionRt.anchoredPosition = new Vector2(0f, -20f);
+            previewOverlayTransitionImage.preserveAspect = true;
+            previewOverlayTransitionImage.gameObject.SetActive(false);
+
+            var previewTrigger = previewOverlayImage.gameObject.AddComponent<EventTrigger>();
+            var previewDown = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+            previewDown.callback.AddListener(data =>
+            {
+                var ped = data as PointerEventData;
+                if (ped != null)
+                {
+                    previewSwipeStartPos = ped.position;
+                }
+            });
+            previewTrigger.triggers.Add(previewDown);
+
+            var previewUp = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
+            previewUp.callback.AddListener(data =>
+            {
+                var ped = data as PointerEventData;
+                if (ped == null)
+                {
+                    return;
+                }
+
+                float deltaX = ped.position.x - previewSwipeStartPos.x;
+                if (Mathf.Abs(deltaX) < PreviewSwipeThreshold)
+                {
+                    return;
+                }
+
+                if (deltaX < 0f) ShowNextPreviewImage();
+                else ShowPreviousPreviewImage();
+            });
+            previewTrigger.triggers.Add(previewUp);
+
+            var prevBtn = CreateButton("PreviewPrev", previewOverlay, "‹", new Color(0f, 0f, 0f, 0.18f));
+            previewOverlayPrevButton = prevBtn.GetComponent<Button>();
+            var prevRt = prevBtn.GetComponent<RectTransform>();
+            prevRt.anchorMin = new Vector2(0f, 0.5f);
+            prevRt.anchorMax = new Vector2(0f, 0.5f);
+            prevRt.pivot = new Vector2(0f, 0.5f);
+            prevRt.anchoredPosition = new Vector2(18f, 0f);
+            prevRt.sizeDelta = new Vector2(72f, 120f);
+            previewOverlayPrevButton.onClick.AddListener(ShowPreviousPreviewImage);
+
+            var nextBtn = CreateButton("PreviewNext", previewOverlay, "›", new Color(0f, 0f, 0f, 0.18f));
+            previewOverlayNextButton = nextBtn.GetComponent<Button>();
+            var nextRt = nextBtn.GetComponent<RectTransform>();
+            nextRt.anchorMin = new Vector2(1f, 0.5f);
+            nextRt.anchorMax = new Vector2(1f, 0.5f);
+            nextRt.pivot = new Vector2(1f, 0.5f);
+            nextRt.anchoredPosition = new Vector2(-18f, 0f);
+            nextRt.sizeDelta = new Vector2(72f, 120f);
+            previewOverlayNextButton.onClick.AddListener(ShowNextPreviewImage);
+
+            previewOverlayPageText = CreateText("PreviewPage", previewOverlay, "", 24, TextAnchor.UpperCenter);
+            previewOverlayPageText.rectTransform.anchorMin = new Vector2(0f, 1f);
+            previewOverlayPageText.rectTransform.anchorMax = new Vector2(1f, 1f);
+            previewOverlayPageText.rectTransform.pivot = new Vector2(0.5f, 1f);
+            previewOverlayPageText.rectTransform.anchoredPosition = new Vector2(0f, -18f);
+            previewOverlayPageText.rectTransform.sizeDelta = new Vector2(0f, 30f);
+            RegisterText(previewOverlayPageText);
+
             var tip = CreateText("Tip", previewOverlay, "点击任意位置关闭", 24, TextAnchor.LowerCenter);
             tip.rectTransform.anchorMin = new Vector2(0f, 0f);
             tip.rectTransform.anchorMax = new Vector2(1f, 0f);
@@ -950,16 +1308,294 @@ namespace CardGame.UI
                 return;
             }
 
+            currentPreviewIndex = -1;
             previewOverlayImage.sprite = sprite;
+            UpdatePreviewImageLayout(sprite);
+            UpdatePreviewOverlayNavigation();
             previewOverlay.gameObject.SetActive(true);
             previewOverlay.SetAsLastSibling();
         }
 
+        private void ShowCardPackPreview(int index)
+        {
+            if (currentDetailPack == null || index < 0 || index >= currentDetailPack.Images.Count)
+            {
+                return;
+            }
+
+            currentPreviewIndex = index;
+            UpdateCurrentPreviewImage(false, 0);
+            if (previewOverlay != null)
+            {
+                previewOverlay.gameObject.SetActive(true);
+                previewOverlay.SetAsLastSibling();
+            }
+        }
+
         private void HidePreview()
         {
+            if (previewTransitionCoroutine != null)
+            {
+                StopCoroutine(previewTransitionCoroutine);
+                previewTransitionCoroutine = null;
+            }
+
             if (previewOverlay != null)
             {
                 previewOverlay.gameObject.SetActive(false);
+            }
+            if (previewOverlayTransitionImage != null)
+            {
+                previewOverlayTransitionImage.gameObject.SetActive(false);
+            }
+            currentPreviewIndex = -1;
+        }
+
+        private void ShowPreviousPreviewImage()
+        {
+            if (currentDetailPack == null || currentPreviewIndex <= 0)
+            {
+                return;
+            }
+
+            currentPreviewIndex--;
+            UpdateCurrentPreviewImage(true, 1);
+        }
+
+        private void ShowNextPreviewImage()
+        {
+            if (currentDetailPack == null || currentPreviewIndex < 0 || currentPreviewIndex >= currentDetailPack.Images.Count - 1)
+            {
+                return;
+            }
+
+            currentPreviewIndex++;
+            UpdateCurrentPreviewImage(true, -1);
+        }
+
+        private void UpdateCurrentPreviewImage(bool animated, int direction)
+        {
+            if (previewOverlay == null || previewOverlayImage == null || currentDetailPack == null || currentPreviewIndex < 0 || currentPreviewIndex >= currentDetailPack.Images.Count)
+            {
+                return;
+            }
+
+            var sprite = GetCardSprite(currentDetailPack.Images[currentPreviewIndex]);
+            if (sprite == null)
+            {
+                return;
+            }
+
+            if (!animated || previewOverlayTransitionImage == null || previewOverlayImage.sprite == null)
+            {
+                previewOverlayImage.sprite = sprite;
+                UpdatePreviewImageLayout(sprite);
+                UpdatePreviewOverlayNavigation();
+                return;
+            }
+
+            if (previewTransitionCoroutine != null)
+            {
+                StopCoroutine(previewTransitionCoroutine);
+            }
+            previewTransitionCoroutine = StartCoroutine(AnimatePreviewSlideTransition(sprite, direction));
+        }
+
+        private IEnumerator AnimatePreviewSlideTransition(Sprite nextSprite, int direction)
+        {
+            if (previewOverlayImage == null || previewOverlayTransitionImage == null || nextSprite == null)
+            {
+                yield break;
+            }
+
+            var currentRt = previewOverlayImage.rectTransform;
+            var transitionRt = previewOverlayTransitionImage.rectTransform;
+            Vector2 nextSize = CalculatePreviewImageSize(nextSprite);
+            float width = Mathf.Max(220f, Mathf.Max(currentRt.sizeDelta.x, nextSize.x));
+            float y = -12f;
+
+            previewOverlayTransitionImage.sprite = nextSprite;
+            transitionRt.sizeDelta = nextSize;
+            transitionRt.anchoredPosition = new Vector2(direction * width, y);
+            previewOverlayTransitionImage.gameObject.SetActive(true);
+
+            Vector2 fromCurrent = new Vector2(0f, y);
+            Vector2 toCurrent = new Vector2(-direction * width, y);
+            Vector2 fromNext = new Vector2(direction * width, y);
+            Vector2 toNext = new Vector2(0f, y);
+            float elapsed = 0f;
+            const float duration = 0.32f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.unscaledDeltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                float eased = EaseWpTurnstile(t);
+                currentRt.anchoredPosition = Vector2.Lerp(fromCurrent, toCurrent, eased);
+                transitionRt.anchoredPosition = Vector2.Lerp(fromNext, toNext, eased);
+                yield return null;
+            }
+
+            previewOverlayImage.sprite = nextSprite;
+            UpdatePreviewImageLayout(nextSprite);
+            previewOverlayImage.rectTransform.anchoredPosition = new Vector2(0f, -12f);
+            previewOverlayTransitionImage.gameObject.SetActive(false);
+            previewTransitionCoroutine = null;
+            UpdatePreviewOverlayNavigation();
+        }
+
+        private void UpdatePreviewOverlayNavigation()
+        {
+            bool canNavigate = currentDetailPack != null && currentPreviewIndex >= 0;
+            if (previewOverlayPrevButton != null)
+            {
+                previewOverlayPrevButton.gameObject.SetActive(canNavigate);
+                previewOverlayPrevButton.interactable = canNavigate && currentPreviewIndex > 0;
+            }
+
+            if (previewOverlayNextButton != null)
+            {
+                previewOverlayNextButton.gameObject.SetActive(canNavigate);
+                previewOverlayNextButton.interactable = canNavigate && currentPreviewIndex < currentDetailPack.Images.Count - 1;
+            }
+
+            if (previewOverlayPageText != null)
+            {
+                previewOverlayPageText.text = canNavigate ? $"{currentPreviewIndex + 1}/{currentDetailPack.Images.Count}" : string.Empty;
+            }
+        }
+
+        private void ShowLoader()
+        {
+            if (loaderDotsRoot == null)
+            {
+                return;
+            }
+
+            loaderDotsRoot.gameObject.SetActive(true);
+            if (loaderCoroutine != null)
+            {
+                StopCoroutine(loaderCoroutine);
+            }
+            loaderCoroutine = StartCoroutine(AnimateLoaderDots());
+        }
+
+        private void HideLoader()
+        {
+            if (loaderCoroutine != null)
+            {
+                StopCoroutine(loaderCoroutine);
+                loaderCoroutine = null;
+            }
+
+            if (loaderDotsRoot != null)
+            {
+                loaderDotsRoot.gameObject.SetActive(false);
+            }
+        }
+
+        private IEnumerator AnimateLoaderDots()
+        {
+            while (loaderDotsRoot != null && loaderDotsRoot.gameObject.activeSelf)
+            {
+                float elapsed = 0f;
+                const float duration = 1.8f;
+                while (elapsed < duration)
+                {
+                    elapsed += Time.unscaledDeltaTime;
+                    float width = Mathf.Max(1f, loaderDotsRoot.rect.width);
+                    for (int i = 0; i < loaderDots.Count; i++)
+                    {
+                        if (loaderDots[i] == null)
+                        {
+                            continue;
+                        }
+
+                        float dotT = Mathf.Repeat(elapsed / duration + i * 0.12f, 1f);
+                        float x = Mathf.Lerp(0f, width, EaseWpTurnstile(dotT));
+                        loaderDots[i].anchoredPosition = new Vector2(x, 0f);
+                        float alpha = dotT < 0.15f ? dotT / 0.15f : (dotT > 0.85f ? (1f - dotT) / 0.15f : 1f);
+                        var image = loaderDots[i].GetComponent<Image>();
+                        if (image != null)
+                        {
+                            image.color = new Color(1f, 1f, 1f, Mathf.Clamp01(alpha));
+                        }
+                    }
+                    yield return null;
+                }
+            }
+        }
+
+        private void UpdatePreviewImageLayout(Sprite sprite)
+        {
+            if (previewOverlay == null || previewOverlayImage == null || sprite == null)
+            {
+                return;
+            }
+
+            var imageRt = previewOverlayImage.rectTransform;
+            imageRt.sizeDelta = CalculatePreviewImageSize(sprite);
+            imageRt.anchoredPosition = new Vector2(0f, -12f);
+        }
+
+        private Vector2 CalculatePreviewImageSize(Sprite sprite)
+        {
+            if (previewOverlay == null || sprite == null)
+            {
+                return new Vector2(220f, 220f);
+            }
+
+            var overlayRect = previewOverlay.rect;
+            if (overlayRect.width < 1f || overlayRect.height < 1f)
+            {
+                return new Vector2(220f, 220f);
+            }
+
+            float maxWidth = Mathf.Max(220f, overlayRect.width - 72f);
+            float maxHeight = Mathf.Max(220f, overlayRect.height - 200f);
+            float spriteWidth = Mathf.Max(1f, sprite.rect.width);
+            float spriteHeight = Mathf.Max(1f, sprite.rect.height);
+            float scale = Mathf.Min(maxWidth / spriteWidth, maxHeight / spriteHeight);
+            return new Vector2(spriteWidth * scale, spriteHeight * scale);
+        }
+
+        private void StartHubMarquee()
+        {
+            if (hubNowPlayingText == null)
+            {
+                return;
+            }
+
+            StopHubMarquee();
+            hubMarqueeCoroutine = StartCoroutine(AnimateHubMarquee());
+        }
+
+        private void StopHubMarquee()
+        {
+            if (hubMarqueeCoroutine != null)
+            {
+                StopCoroutine(hubMarqueeCoroutine);
+                hubMarqueeCoroutine = null;
+            }
+        }
+
+        private IEnumerator AnimateHubMarquee()
+        {
+            yield return null;
+            while (hubNowPlayingText != null && hubContent != null && hubContent.gameObject.activeSelf)
+            {
+                float contentWidth = Mathf.Max(320f, hubContent.rect.width);
+                float textWidth = Mathf.Max(contentWidth, LayoutUtility.GetPreferredWidth(hubNowPlayingText.rectTransform));
+                float startX = contentWidth;
+                float endX = -textWidth - 40f;
+                float elapsed = 0f;
+                const float duration = 9f;
+                while (elapsed < duration)
+                {
+                    elapsed += Time.unscaledDeltaTime;
+                    float t = Mathf.Clamp01(elapsed / duration);
+                    hubNowPlayingText.rectTransform.anchoredPosition = new Vector2(Mathf.Lerp(startX, endX, t), 14f);
+                    yield return null;
+                }
             }
         }
 
@@ -1192,6 +1828,11 @@ namespace CardGame.UI
                 appScreenBackground.color = panelColor;
             }
 
+            if (hubPanoramaBg != null)
+            {
+                hubPanoramaBg.color = new Color(tileColor.r, tileColor.g, tileColor.b, 0.12f);
+            }
+
             foreach (var tile in tiles)
             {
                 if (tile.Background != null) tile.Background.color = tileColor;
@@ -1316,6 +1957,9 @@ namespace CardGame.UI
                 Group = group,
                 HomeRotation = Quaternion.identity,
                 HomePos = Vector2.zero,
+                HomePivot = new Vector2(0.5f, 0.5f),
+                TurnstileHomePos = Vector2.zero,
+                TurnstilePivot = new Vector2(0.5f, 0.5f),
                 HomeScale = Vector3.one,
                 Background = image,
                 Label = text,
@@ -1373,10 +2017,13 @@ namespace CardGame.UI
             float phoneH = phoneW * phoneRatio;
             phoneContainer.sizeDelta = new Vector2(phoneW, phoneH);
             phoneContainer.anchoredPosition = Vector2.zero;
+            UpdateAppScreenTurnstilePivot(phoneW);
 
             float edgePad = Mathf.Clamp(phoneW * 0.055f, 24f, 56f);
             float rightHintSpace = Mathf.Clamp(phoneW * 0.10f, 28f, 62f);
-            float gridW = phoneW - edgePad * 2f - rightHintSpace;
+            float homeLeftInset = edgePad + Mathf.Clamp(phoneW * 0.07f, 28f, 72f);
+            float homeRightInset = edgePad + rightHintSpace;
+            float gridW = phoneW - homeLeftInset - homeRightInset;
             gridW = Mathf.Max(gridW, phoneW * 0.74f);
             int columns = 1;
             int rows = 1;
@@ -1389,7 +2036,7 @@ namespace CardGame.UI
             float cell = (gridW - gap * (columns - 1)) / columns;
             float gridH = rows * cell + (rows - 1) * gap;
             tilesGrid.sizeDelta = new Vector2(gridW, gridH);
-            tilesGrid.anchoredPosition = new Vector2(-(rightHintSpace * 0.5f), phoneH * 0.03f);
+            tilesGrid.anchoredPosition = new Vector2((homeLeftInset - homeRightInset) * 0.5f, phoneH * 0.03f);
             homeTilesGridPos = tilesGrid.anchoredPosition;
 
             for (int i = 0; i < tiles.Count; i++)
@@ -1402,6 +2049,11 @@ namespace CardGame.UI
             if (appListPanel != null)
             {
                 appListPanel.anchoredPosition = isAppListVisible ? Vector2.zero : new Vector2(phoneContainer.sizeDelta.x * 1.05f, 0f);
+            }
+
+            if (previewOverlay != null && previewOverlay.gameObject.activeSelf && previewOverlayImage != null)
+            {
+                UpdatePreviewImageLayout(previewOverlayImage.sprite);
             }
         }
 
@@ -1489,6 +2141,18 @@ namespace CardGame.UI
             }
         }
 
+        private void UpdateAppScreenTurnstilePivot(float phoneWidth)
+        {
+            if (appScreen == null)
+            {
+                return;
+            }
+
+            float safeWidth = Mathf.Max(1f, phoneWidth);
+            float pivotX = -SharedTurnstileAxisOffsetPx / safeWidth;
+            SetRectPivotPreservePosition(appScreen, new Vector2(pivotX, 0.5f));
+        }
+
         private void ApplyTileLayout(TileItem tile, bool snapVisual)
         {
             float gridW = tilesGrid.sizeDelta.x;
@@ -1508,12 +2172,17 @@ namespace CardGame.UI
             float y = gridH * 0.5f - tileH * 0.5f - tile.Row * (cell + gap);
             float tileLeft = x - tileW * 0.5f;
             float sharedAxisX = -gridW * 0.5f - SharedTurnstileAxisOffsetPx;
-            float pivotX = (sharedAxisX - tileLeft) / Mathf.Max(1f, tileW);
-            float anchoredX = x + (pivotX - 0.5f) * tileW;
+            float turnstilePivotX = (sharedAxisX - tileLeft) / Mathf.Max(1f, tileW);
+            float homePivotX = Mathf.Clamp01(turnstilePivotX);
+            float homeAnchoredX = x + (homePivotX - 0.5f) * tileW;
+            float turnstileAnchoredX = x + (turnstilePivotX - 0.5f) * tileW;
 
             tile.Rect.sizeDelta = new Vector2(tileW, tileH);
-            tile.Rect.pivot = new Vector2(pivotX, 0.5f);
-            tile.HomePos = new Vector2(anchoredX, y);
+            tile.HomePivot = new Vector2(homePivotX, 0.5f);
+            tile.TurnstilePivot = new Vector2(turnstilePivotX, 0.5f);
+            tile.Rect.pivot = tile.HomePivot;
+            tile.HomePos = new Vector2(homeAnchoredX, y);
+            tile.TurnstileHomePos = new Vector2(turnstileAnchoredX, y);
             if (snapVisual)
             {
                 tile.Rect.anchoredPosition = tile.HomePos;
@@ -1544,7 +2213,8 @@ namespace CardGame.UI
             {
                 var t = orderedTiles[i];
                 t.Group.alpha = 0f;
-                t.Rect.anchoredPosition = t.HomePos + new Vector2(220f, 0f);
+                SetTilePivotPreserveFrame(t, t.TurnstilePivot);
+                t.Rect.anchoredPosition = t.TurnstileHomePos + new Vector2(220f, 0f);
                 t.Rect.localRotation = Quaternion.Euler(0f, -70f, 0f);
             }
 
@@ -1564,18 +2234,19 @@ namespace CardGame.UI
             yield return new WaitForSeconds(delay);
             float elapsed = 0f;
             const float duration = 0.42f;
-            Vector2 fromPos = tile.HomePos + new Vector2(220f, 0f);
+            Vector2 fromPos = tile.TurnstileHomePos + new Vector2(220f, 0f);
             while (elapsed < duration)
             {
                 elapsed += Time.unscaledDeltaTime;
                 float t = Mathf.Clamp01(elapsed / duration);
                 float eased = EaseWpTurnstile(t);
-                tile.Rect.anchoredPosition = Vector2.Lerp(fromPos, tile.HomePos, eased);
+                tile.Rect.anchoredPosition = Vector2.Lerp(fromPos, tile.TurnstileHomePos, eased);
                 tile.Rect.localRotation = Quaternion.Euler(0f, Mathf.Lerp(-70f, 0f, eased), 0f);
                 tile.Group.alpha = eased;
                 yield return null;
             }
-            tile.Rect.anchoredPosition = tile.HomePos;
+            tile.Rect.anchoredPosition = tile.TurnstileHomePos;
+            SetTilePivotPreserveFrame(tile, tile.HomePivot);
             tile.Rect.localRotation = tile.HomeRotation;
             tile.Group.alpha = 1f;
         }
@@ -1687,7 +2358,64 @@ namespace CardGame.UI
 
         private void AddTiltEvents(EventTrigger trigger, RectTransform rect)
         {
-            // Disabled by request: keep only open/close turnstile transition animation.
+            if (trigger == null || rect == null)
+            {
+                return;
+            }
+
+            var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+            down.callback.AddListener(data =>
+            {
+                if (isAnimating || !isHomeVisible)
+                {
+                    return;
+                }
+
+                var ped = data as PointerEventData;
+                if (ped == null)
+                {
+                    return;
+                }
+
+                Vector2 localPoint;
+                if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(rect, ped.position, ped.pressEventCamera, out localPoint))
+                {
+                    return;
+                }
+
+                Rect r = rect.rect;
+                float nx = Mathf.Clamp(localPoint.x / Mathf.Max(1f, r.width * 0.5f), -1f, 1f);
+                float ny = Mathf.Clamp(localPoint.y / Mathf.Max(1f, r.height * 0.5f), -1f, 1f);
+                rect.localScale = new Vector3(0.965f, 0.965f, 1f);
+                rect.localRotation = Quaternion.Euler(-ny * 7.5f, nx * 7.5f, 0f);
+            });
+            trigger.triggers.Add(down);
+
+            var up = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
+            up.callback.AddListener(_ =>
+            {
+                if (isAnimating)
+                {
+                    return;
+                }
+
+                rect.localScale = Vector3.one;
+                rect.localRotation = Quaternion.identity;
+            });
+            trigger.triggers.Add(up);
+
+            var exit = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
+            exit.callback.AddListener(_ =>
+            {
+                if (isAnimating)
+                {
+                    return;
+                }
+
+                rect.localScale = Vector3.one;
+                rect.localRotation = Quaternion.identity;
+            });
+            trigger.triggers.Add(exit);
         }
 
         private IEnumerator OpenApp(MenuTarget target)
@@ -1696,6 +2424,7 @@ namespace CardGame.UI
             ResetAllTileVisualState();
             currentTarget = target;
             PopulateScreen(target);
+            ShowLoader();
 
             var orderedTiles = tiles.OrderBy(t => t.DelaySeconds).ToList();
             for (int i = 0; i < orderedTiles.Count; i++)
@@ -1705,9 +2434,11 @@ namespace CardGame.UI
 
             yield return new WaitForSeconds(screenInDelay);
             yield return AnimateScreen(true);
-            if (target != MenuTarget.Settings)
+            HideLoader();
+            if (target == MenuTarget.JokerMode)
             {
                 yield return AnimateHubItemsIn();
+                StartHubMarquee();
             }
 
             isAnimating = false;
@@ -1716,10 +2447,12 @@ namespace CardGame.UI
         private IEnumerator CloseApp()
         {
             isAnimating = true;
+            HideLoader();
+            StopHubMarquee();
             HidePreview();
             CloseCardPackDetail();
             StartCoroutine(AnimateScreen(false));
-            yield return new WaitForSeconds(0.3f);
+            yield return new WaitForSeconds(ScreenOutTileReturnDelay);
 
             var orderedTiles = tiles.OrderBy(t => t.DelaySeconds).ToList();
             for (int i = 0; i < orderedTiles.Count; i++)
@@ -1749,6 +2482,7 @@ namespace CardGame.UI
 
             tile.IsFlipping = false;
             tile.Rect.localScale = Vector3.one;
+            SetTilePivotPreserveFrame(tile, tile.HomePivot);
             tile.Rect.localRotation = Quaternion.identity;
             tile.Rect.anchoredPosition = tile.HomePos;
             Vector3 p = tile.Rect.localPosition;
@@ -1819,6 +2553,7 @@ namespace CardGame.UI
                     if (hubContent != null) hubContent.gameObject.SetActive(true);
                     if (hubMainName != null) hubMainName.text = "小丑牌";
                     if (hubTitle != null) hubTitle.text = "玩法枢纽";
+                    if (hubPanoramaBg != null) hubPanoramaBg.rectTransform.anchoredPosition = new Vector2(140f, 0f);
                     appActionLabel.text = "点击进入";
                     break;
             }
@@ -1893,6 +2628,8 @@ namespace CardGame.UI
 
             float spacing = cardPackGridLayout.spacing.x;
             float cell = Mathf.Floor((width - spacing * 2f) / 3f);
+            cell = Mathf.Max(86f, cell);
+            cardPackGridLayout.padding = new RectOffset(2, 2, 2, 2);
             cardPackGridLayout.cellSize = new Vector2(cell, cell * 1.18f);
         }
 
@@ -1905,12 +2642,439 @@ namespace CardGame.UI
 
             cardPacksLoaded = true;
             cardPacks.Clear();
+            filteredCardPacks.Clear();
             allCardImagePaths.Clear();
+            EnsureCardPackMetadataLoaded();
 
+            bool loadedFromManifest = TryLoadCardPacksFromManifest();
+            if (!loadedFromManifest)
+            {
+                LoadCardPacksFromDirectory();
+            }
+
+            UpdateCardPackHint();
+            if (allCardImagePaths.Count > 0)
+            {
+                var dedup = allCardImagePaths.Distinct().ToList();
+                allCardImagePaths.Clear();
+                allCardImagePaths.AddRange(dedup);
+            }
+
+            // iOS/部分运行环境下，Directory 枚举可能不可用，增加 Resources 兜底。
+            if (cardPacks.Count == 0)
+            {
+                var textures = Resources.LoadAll<Texture2D>("CardCovers");
+                if (textures != null && textures.Length > 0)
+                {
+                    var fallback = new CardPackEntry { Name = "CardCovers" };
+                    for (int i = 0; i < textures.Length; i++)
+                    {
+                        string p = "CardCovers/" + textures[i].name;
+                        fallback.Images.Add(p);
+                        allCardImagePaths.Add(p);
+                    }
+                    fallback.CoverResourcePath = fallback.Images[0];
+                    cardPacks.Add(fallback);
+                }
+            }
+
+            RebuildFilteredCardPacks();
+            UpdateCardPackHint();
+        }
+
+        private void EnsureCardPackMetadataLoaded()
+        {
+            if (cardPackMetadataLoaded)
+            {
+                return;
+            }
+
+            cardPackMetadataLoaded = true;
+            cardPackMetadataByKey.Clear();
+            cardPackMetadataRevision = 0;
+
+            string json = PlayerPrefs.GetString(CardPackMetadataPrefsKey, string.Empty);
+            if (string.IsNullOrEmpty(json))
+            {
+                return;
+            }
+
+            var store = JsonUtility.FromJson<CardPackMetadataStore>(json);
+            if (store == null)
+            {
+                return;
+            }
+
+            cardPackMetadataRevision = Mathf.Max(0, store.Revision);
+            if (store.Items == null)
+            {
+                return;
+            }
+
+            foreach (var item in store.Items)
+            {
+                if (item == null || string.IsNullOrEmpty(item.Key))
+                {
+                    continue;
+                }
+
+                cardPackMetadataByKey[item.Key] = item;
+            }
+        }
+
+        private void SaveCardPackMetadata()
+        {
+            var store = new CardPackMetadataStore
+            {
+                Revision = cardPackMetadataRevision,
+                Items = cardPackMetadataByKey.Values
+                    .Where(item => item != null && !IsCardPackMetadataDefault(item))
+                    .OrderBy(item => item.Key, System.StringComparer.Ordinal)
+                    .ToList()
+            };
+
+            PlayerPrefs.SetString(CardPackMetadataPrefsKey, JsonUtility.ToJson(store));
+            PlayerPrefs.Save();
+        }
+
+        private static bool IsCardPackMetadataDefault(CardPackMetadata metadata)
+        {
+            return metadata == null
+                || (!metadata.IsFavorite && !metadata.IsHidden && string.IsNullOrWhiteSpace(metadata.Alias));
+        }
+
+        private string GetCardPackKey(CardPackEntry entry)
+        {
+            if (entry == null)
+            {
+                return string.Empty;
+            }
+
+            return entry.Name + "|" + entry.CoverResourcePath;
+        }
+
+        private bool TryGetCardPackMetadata(CardPackEntry entry, out CardPackMetadata metadata)
+        {
+            metadata = null;
+            string key = GetCardPackKey(entry);
+            return !string.IsNullOrEmpty(key) && cardPackMetadataByKey.TryGetValue(key, out metadata);
+        }
+
+        private CardPackMetadata GetOrCreateCardPackMetadata(CardPackEntry entry)
+        {
+            string key = GetCardPackKey(entry);
+            if (string.IsNullOrEmpty(key))
+            {
+                return null;
+            }
+
+            if (!cardPackMetadataByKey.TryGetValue(key, out var metadata))
+            {
+                metadata = new CardPackMetadata { Key = key };
+                cardPackMetadataByKey[key] = metadata;
+            }
+
+            return metadata;
+        }
+
+        private void TouchCardPackMetadata(CardPackMetadata metadata)
+        {
+            if (metadata == null)
+            {
+                return;
+            }
+
+            cardPackMetadataRevision++;
+            metadata.UpdatedOrder = cardPackMetadataRevision;
+        }
+
+        private string GetCardPackDisplayName(CardPackEntry entry)
+        {
+            if (entry == null)
+            {
+                return string.Empty;
+            }
+
+            if (TryGetCardPackMetadata(entry, out var metadata) && !string.IsNullOrWhiteSpace(metadata.Alias))
+            {
+                return metadata.Alias.Trim();
+            }
+
+            return entry.Name;
+        }
+
+        private bool IsCardPackFavorite(CardPackEntry entry)
+        {
+            return TryGetCardPackMetadata(entry, out var metadata) && metadata.IsFavorite;
+        }
+
+        private bool IsCardPackHidden(CardPackEntry entry)
+        {
+            return TryGetCardPackMetadata(entry, out var metadata) && metadata.IsHidden;
+        }
+
+        private void RebuildFilteredCardPacks()
+        {
+            filteredCardPacks.Clear();
+
+            IEnumerable<CardPackEntry> query = cardPacks;
+            string keyword = (cardPackSearchQuery ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(keyword))
+            {
+                query = query.Where(entry =>
+                    GetCardPackDisplayName(entry).IndexOf(keyword, System.StringComparison.OrdinalIgnoreCase) >= 0
+                    || entry.Name.IndexOf(keyword, System.StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+
+            switch (cardPackFilterMode)
+            {
+                case CardPackFilterMode.Favorites:
+                    query = query.Where(IsCardPackFavorite).Where(entry => !IsCardPackHidden(entry));
+                    break;
+                case CardPackFilterMode.Hidden:
+                    query = query.Where(IsCardPackHidden);
+                    break;
+                default:
+                    query = query.Where(entry => !IsCardPackHidden(entry));
+                    break;
+            }
+
+            switch (cardPackSortMode)
+            {
+                case CardPackSortMode.Count:
+                    query = query.OrderByDescending(entry => entry.Images.Count)
+                        .ThenBy(entry => GetCardPackDisplayName(entry), System.StringComparer.Ordinal);
+                    break;
+                case CardPackSortMode.Recent:
+                    query = query.OrderByDescending(entry =>
+                    {
+                        CardPackMetadata metadata;
+                        return TryGetCardPackMetadata(entry, out metadata) ? metadata.UpdatedOrder : -1;
+                    })
+                        .ThenBy(entry => GetCardPackDisplayName(entry), System.StringComparer.Ordinal);
+                    break;
+                default:
+                    query = query.OrderBy(entry => GetCardPackDisplayName(entry), System.StringComparer.Ordinal);
+                    break;
+            }
+
+            filteredCardPacks.AddRange(query);
+        }
+
+        private void UpdateCardPackToolbarLabels()
+        {
+            if (cardPackFilterButtonText != null)
+            {
+                switch (cardPackFilterMode)
+                {
+                    case CardPackFilterMode.Favorites:
+                        cardPackFilterButtonText.text = "收藏";
+                        break;
+                    case CardPackFilterMode.Hidden:
+                        cardPackFilterButtonText.text = "隐藏";
+                        break;
+                    default:
+                        cardPackFilterButtonText.text = "全部";
+                        break;
+                }
+            }
+
+            if (cardPackSortButtonText != null)
+            {
+                switch (cardPackSortMode)
+                {
+                    case CardPackSortMode.Count:
+                        cardPackSortButtonText.text = "张数";
+                        break;
+                    case CardPackSortMode.Recent:
+                        cardPackSortButtonText.text = "最近";
+                        break;
+                    default:
+                        cardPackSortButtonText.text = "名称";
+                        break;
+                }
+            }
+
+            if (cardPackResetQueryButtonText != null)
+            {
+                cardPackResetQueryButtonText.text = "清空";
+            }
+        }
+
+        private void ClearCardPackQuery()
+        {
+            cardPackSearchQuery = string.Empty;
+            cardPackFilterMode = CardPackFilterMode.All;
+            cardPackSortMode = CardPackSortMode.Name;
+            if (cardPackSearchInput != null)
+            {
+                cardPackSearchInput.SetTextWithoutNotify(string.Empty);
+            }
+            UpdateCardPackToolbarLabels();
+            RefreshCardPackGrid();
+        }
+
+        private void UpdateCurrentCardPackActionState()
+        {
+            if (cardPackDetailAliasInput != null)
+            {
+                string alias = string.Empty;
+                if (currentDetailPack != null)
+                {
+                    CardPackMetadata metadata;
+                    if (TryGetCardPackMetadata(currentDetailPack, out metadata))
+                    {
+                        alias = metadata.Alias ?? string.Empty;
+                    }
+                }
+                cardPackDetailAliasInput.SetTextWithoutNotify(alias);
+            }
+
+            if (cardPackDetailFavoriteButtonText != null)
+            {
+                cardPackDetailFavoriteButtonText.text = currentDetailPack != null && IsCardPackFavorite(currentDetailPack) ? "取消收藏" : "收藏";
+            }
+
+            if (cardPackDetailHideButtonText != null)
+            {
+                cardPackDetailHideButtonText.text = currentDetailPack != null && IsCardPackHidden(currentDetailPack) ? "取消隐藏" : "隐藏";
+            }
+
+            if (cardPackDetailResetButtonText != null)
+            {
+                cardPackDetailResetButtonText.text = "重置";
+            }
+        }
+
+        private void SaveCurrentCardPackAlias()
+        {
+            if (currentDetailPack == null || cardPackDetailAliasInput == null)
+            {
+                return;
+            }
+
+            string alias = (cardPackDetailAliasInput.text ?? string.Empty).Trim();
+            var metadata = GetOrCreateCardPackMetadata(currentDetailPack);
+            if (metadata == null)
+            {
+                return;
+            }
+
+            metadata.Alias = alias;
+            if (IsCardPackMetadataDefault(metadata))
+            {
+                cardPackMetadataByKey.Remove(metadata.Key);
+            }
+            else
+            {
+                TouchCardPackMetadata(metadata);
+            }
+
+            SaveCardPackMetadata();
+            RefreshCurrentCardPackPresentation();
+        }
+
+        private void ToggleCurrentCardPackFavorite()
+        {
+            if (currentDetailPack == null)
+            {
+                return;
+            }
+
+            var metadata = GetOrCreateCardPackMetadata(currentDetailPack);
+            if (metadata == null)
+            {
+                return;
+            }
+
+            metadata.IsFavorite = !metadata.IsFavorite;
+            if (IsCardPackMetadataDefault(metadata))
+            {
+                cardPackMetadataByKey.Remove(metadata.Key);
+            }
+            else
+            {
+                TouchCardPackMetadata(metadata);
+            }
+
+            SaveCardPackMetadata();
+            RefreshCurrentCardPackPresentation();
+        }
+
+        private void ToggleCurrentCardPackHidden()
+        {
+            if (currentDetailPack == null)
+            {
+                return;
+            }
+
+            var metadata = GetOrCreateCardPackMetadata(currentDetailPack);
+            if (metadata == null)
+            {
+                return;
+            }
+
+            metadata.IsHidden = !metadata.IsHidden;
+            if (IsCardPackMetadataDefault(metadata))
+            {
+                cardPackMetadataByKey.Remove(metadata.Key);
+            }
+            else
+            {
+                TouchCardPackMetadata(metadata);
+            }
+
+            SaveCardPackMetadata();
+            RefreshCurrentCardPackPresentation();
+        }
+
+        private void ResetCurrentCardPackMetadata()
+        {
+            if (currentDetailPack == null)
+            {
+                return;
+            }
+
+            string key = GetCardPackKey(currentDetailPack);
+            if (!string.IsNullOrEmpty(key))
+            {
+                cardPackMetadataByKey.Remove(key);
+                SaveCardPackMetadata();
+            }
+
+            RefreshCurrentCardPackPresentation();
+        }
+
+        private void RefreshCurrentCardPackPresentation()
+        {
+            if (currentDetailPack != null && cardPackDetailTitle != null)
+            {
+                cardPackDetailTitle.text = GetCardPackDisplayName(currentDetailPack) + $" ({currentDetailPack.Images.Count})";
+            }
+
+            UpdateCurrentCardPackActionState();
+            RefreshCardPackGrid();
+
+            if (currentDetailPack == null)
+            {
+                return;
+            }
+
+            bool hidden = IsCardPackHidden(currentDetailPack);
+            bool detailShouldClose =
+                (hidden && cardPackFilterMode != CardPackFilterMode.Hidden)
+                || (!hidden && cardPackFilterMode == CardPackFilterMode.Hidden);
+            if (detailShouldClose)
+            {
+                CloseCardPackDetail();
+            }
+        }
+
+        private void LoadCardPacksFromDirectory()
+        {
             string root = Path.Combine(Application.dataPath, "Resources/CardCovers");
             if (!Directory.Exists(root))
             {
-                if (cardPackHintText != null) cardPackHintText.text = "未找到卡牌包资源";
                 return;
             }
 
@@ -1935,30 +3099,79 @@ namespace CardGame.UI
                 for (int i = 0; i < files.Count; i++)
                 {
                     string resPath = ToResourcesPath(files[i]);
-                    if (!string.IsNullOrEmpty(resPath))
+                    if (string.IsNullOrEmpty(resPath))
                     {
-                        entry.Images.Add(resPath);
-                        allCardImagePaths.Add(resPath);
+                        continue;
                     }
+
+                    entry.Images.Add(resPath);
+                    allCardImagePaths.Add(resPath);
                 }
-                if (entry.Images.Count == 0)
-                {
-                    continue;
-                }
-                entry.CoverResourcePath = entry.Images[0];
-                cardPacks.Add(entry);
+
+                FinalizeCardPackEntry(entry);
+            }
+        }
+
+        private bool TryLoadCardPacksFromManifest()
+        {
+            var manifest = Resources.Load<TextAsset>(CardPacksManifestResourcePath);
+            if (manifest == null || string.IsNullOrWhiteSpace(manifest.text))
+            {
+                return false;
             }
 
-            if (cardPackHintText != null)
+            var entriesByName = new Dictionary<string, CardPackEntry>();
+            using (var reader = new StringReader(manifest.text))
             {
-                cardPackHintText.text = cardPacks.Count > 0 ? $"共 {cardPacks.Count} 个卡牌包，上下滑动浏览" : "未找到可用卡牌包";
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    int split = line.IndexOf('\t');
+                    if (split <= 0 || split >= line.Length - 1)
+                    {
+                        continue;
+                    }
+
+                    string packName = line.Substring(0, split).Trim();
+                    string resPath = line.Substring(split + 1).Trim();
+                    if (string.IsNullOrEmpty(packName) || string.IsNullOrEmpty(resPath))
+                    {
+                        continue;
+                    }
+
+                    if (!entriesByName.TryGetValue(packName, out var entry))
+                    {
+                        entry = new CardPackEntry { Name = packName };
+                        entriesByName.Add(packName, entry);
+                    }
+
+                    entry.Images.Add(resPath);
+                    allCardImagePaths.Add(resPath);
+                }
             }
-            if (allCardImagePaths.Count > 0)
+
+            foreach (var entry in entriesByName.OrderBy(kv => kv.Key, System.StringComparer.Ordinal).Select(kv => kv.Value))
             {
-                var dedup = allCardImagePaths.Distinct().ToList();
-                allCardImagePaths.Clear();
-                allCardImagePaths.AddRange(dedup);
+                FinalizeCardPackEntry(entry);
             }
+
+            return cardPacks.Count > 0;
+        }
+
+        private void FinalizeCardPackEntry(CardPackEntry entry)
+        {
+            if (entry == null || entry.Images.Count == 0)
+            {
+                return;
+            }
+
+            entry.CoverResourcePath = entry.Images[0];
+            cardPacks.Add(entry);
         }
 
         private void RefreshCardPackGrid()
@@ -1974,35 +3187,77 @@ namespace CardGame.UI
             }
             cardPackGridLoadedCount = 0;
             cardPackGridLoading = false;
+            cardPackSpriteLoadSuccessCount = 0;
+            cardPackSpriteLoadFailCount = 0;
+            cardPackLastRenderCostMs = 0f;
+            cardPackLastRenderStartTime = Time.realtimeSinceStartup;
             if (cardPackGridScroll != null)
             {
                 cardPackGridScroll.verticalNormalizedPosition = 1f;
             }
 
             EnsureCardPacksLoaded();
-            cardPackHintText.gameObject.SetActive(cardPacks.Count > 0);
-            cardPackHintText.text = cardPacks.Count > 0 ? $"共 {cardPacks.Count} 个卡牌包，上下滑动浏览" : "未找到可用卡牌包";
+            RebuildFilteredCardPacks();
+            if (cardPackHintText != null) cardPackHintText.gameObject.SetActive(true);
+            UpdateCardPackHint();
             ResizeCardPackGridCells();
+
+            int initial = Mathf.Min(CardPackInitialRenderCount, filteredCardPacks.Count);
+            for (int i = 0; i < initial; i++)
+            {
+                CreateCardPackGridItem(i);
+            }
+            cardPackGridLoadedCount = initial;
+            RebuildCardPackGridLayout(true);
+            cardPackLastRenderCostMs = (Time.realtimeSinceStartup - cardPackLastRenderStartTime) * 1000f;
+            UpdateCardPackHint();
+
             TryLoadNextCardPackGridPage(true);
+            StartCoroutine(EnsureCardPackGridVisibleNextFrame());
         }
 
         private void TryLoadNextCardPackGridPage(bool force = false)
         {
-            if (cardPackGridLoading || cardPacks.Count == 0 || cardPackGridLoadedCount >= cardPacks.Count)
+            if (cardPackGridLoading || filteredCardPacks.Count == 0 || cardPackGridLoadedCount >= filteredCardPacks.Count)
             {
                 return;
             }
-            if (!force && cardPackGridScroll != null && cardPackGridScroll.verticalNormalizedPosition > 0.12f)
+            if (!force && Time.unscaledTime - cardPackLastGridLoadRequestTime < CardPackGridLoadDebounceSeconds)
             {
                 return;
             }
+            if (!force && cardPackGridScroll != null && cardPackGridScroll.verticalNormalizedPosition > 0.25f)
+            {
+                return;
+            }
+            cardPackLastGridLoadRequestTime = Time.unscaledTime;
             StartCoroutine(LoadCardPackGridPageCoroutine());
+        }
+
+        private IEnumerator EnsureCardPackGridVisibleNextFrame()
+        {
+            yield return null;
+            ResizeCardPackGridCells();
+            if (cardPackGridContent == null || filteredCardPacks.Count == 0 || cardPackGridContent.childCount > 0)
+            {
+                yield break;
+            }
+
+            int initial = Mathf.Min(CardPackInitialRenderCount, filteredCardPacks.Count);
+            for (int i = 0; i < initial; i++)
+            {
+                CreateCardPackGridItem(i);
+            }
+            cardPackGridLoadedCount = initial;
+            RebuildCardPackGridLayout(true);
+            UpdateCardPackHint();
+            TryLoadNextCardPackGridPage(true);
         }
 
         private IEnumerator LoadCardPackGridPageCoroutine()
         {
             cardPackGridLoading = true;
-            int end = Mathf.Min(cardPackGridLoadedCount + CardPackGridPageSize, cardPacks.Count);
+            int end = Mathf.Min(cardPackGridLoadedCount + CardPackGridPageSize, filteredCardPacks.Count);
             int batched = 0;
             for (int i = cardPackGridLoadedCount; i < end; i++)
             {
@@ -2010,25 +3265,35 @@ namespace CardGame.UI
                 batched++;
                 if (batched % 6 == 0)
                 {
-                    LayoutRebuilder.ForceRebuildLayoutImmediate(cardPackGridContent);
+                    RebuildCardPackGridLayout(false);
                     yield return null;
                 }
             }
             cardPackGridLoadedCount = end;
-            LayoutRebuilder.ForceRebuildLayoutImmediate(cardPackGridContent);
+            RebuildCardPackGridLayout(true);
             cardPackGridLoading = false;
+            cardPackLastRenderCostMs = (Time.realtimeSinceStartup - cardPackLastRenderStartTime) * 1000f;
+            UpdateCardPackHint();
         }
 
         private void CreateCardPackGridItem(int index)
         {
+            if (index < 0 || index >= filteredCardPacks.Count)
+            {
+                return;
+            }
+
             int idx = index;
+            var pack = filteredCardPacks[index];
             var item = new GameObject("Pack" + index, typeof(RectTransform), typeof(Image), typeof(Button));
             item.transform.SetParent(cardPackGridContent, false);
             var img = item.GetComponent<Image>();
-            img.color = new Color(0.12f, 0.12f, 0.12f, 1f);
+            img.color = IsCardPackFavorite(pack) ? new Color(0.30f, 0.22f, 0.05f, 1f) : new Color(0.18f, 0.18f, 0.18f, 1f);
+            var outline = item.AddComponent<Outline>();
+            outline.effectColor = new Color(1f, 1f, 1f, 0.12f);
+            outline.effectDistance = new Vector2(1f, -1f);
             var btn = item.GetComponent<Button>();
             btn.targetGraphic = img;
-            btn.onClick.AddListener(() => OpenCardPackDetail(cardPacks[idx]));
 
             var cover = CreateImage("Cover", item.transform, Color.white);
             var coverRt = cover.rectTransform;
@@ -2037,10 +3302,27 @@ namespace CardGame.UI
             coverRt.offsetMin = new Vector2(0f, 28f);
             coverRt.offsetMax = new Vector2(0f, 0f);
             cover.preserveAspect = true;
-            cover.sprite = GetCardSprite(cardPacks[index].CoverResourcePath);
+            cover.sprite = GetCardSprite(pack.CoverResourcePath);
             cover.GetComponent<RectTransform>().SetAsFirstSibling();
+            if (cover.sprite == null)
+            {
+                var placeholder = CreateText("Placeholder", item.transform, "封面缺失\n点击重试", 18, TextAnchor.MiddleCenter);
+                placeholder.rectTransform.anchorMin = new Vector2(0f, 0f);
+                placeholder.rectTransform.anchorMax = new Vector2(1f, 1f);
+                placeholder.rectTransform.offsetMin = new Vector2(8f, 34f);
+                placeholder.rectTransform.offsetMax = new Vector2(-8f, -8f);
+                placeholder.color = new Color(1f, 1f, 1f, 0.78f);
+                RegisterText(placeholder);
+            }
+            btn.onClick.AddListener(() => OnCardPackGridItemClick(idx, cover));
 
-            var name = CreateText("Name", item.transform, cardPacks[index].Name, 20, TextAnchor.MiddleLeft);
+            string title = GetCardPackDisplayName(pack);
+            if (IsCardPackFavorite(pack))
+            {
+                title = "★ " + title;
+            }
+
+            var name = CreateText("Name", item.transform, title, 20, TextAnchor.MiddleLeft);
             name.rectTransform.anchorMin = new Vector2(0f, 0f);
             name.rectTransform.anchorMax = new Vector2(1f, 0f);
             name.rectTransform.pivot = new Vector2(0f, 0f);
@@ -2050,6 +3332,24 @@ namespace CardGame.UI
             RegisterText(name);
         }
 
+        private void OnCardPackGridItemClick(int index, Image cover)
+        {
+            if (index < 0 || index >= filteredCardPacks.Count)
+            {
+                return;
+            }
+
+            var pack = filteredCardPacks[index];
+
+            if (cover != null && cover.sprite == null)
+            {
+                cover.sprite = GetCardSprite(pack.CoverResourcePath);
+                UpdateCardPackHint();
+            }
+
+            OpenCardPackDetail(pack);
+        }
+
         private void OpenCardPackDetail(CardPackEntry pack)
         {
             if (pack == null || cardPackDetailPanel == null || cardPackDetailViewport == null || cardPackDetailContent == null)
@@ -2057,11 +3357,22 @@ namespace CardGame.UI
                 return;
             }
 
+            HidePreview();
             currentDetailPack = pack;
+            if (cardPackGridScroll != null)
+            {
+                cardPackGridSavedNormalizedPos = cardPackGridScroll.verticalNormalizedPosition;
+            }
             cardPackDetailLoadedCount = 0;
             cardPackDetailLoading = false;
             cardPackDetailPanel.gameObject.SetActive(true);
-            if (cardPackDetailTitle != null) cardPackDetailTitle.text = pack.Name + $" ({pack.Images.Count})";
+            if (cardPackDetailEdgeBounceCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailEdgeBounceCoroutine);
+                cardPackDetailEdgeBounceCoroutine = null;
+            }
+            if (cardPackDetailTitle != null) cardPackDetailTitle.text = GetCardPackDisplayName(pack) + $" ({pack.Images.Count})";
+            UpdateCurrentCardPackActionState();
 
             for (int i = cardPackDetailContent.childCount - 1; i >= 0; i--)
             {
@@ -2077,6 +3388,9 @@ namespace CardGame.UI
                 cardPackDetailScroll.horizontalNormalizedPosition = 0f;
             }
             TryLoadNextCardPackDetailPage(true);
+            TryLoadNextCardPackDetailPage(true);
+            UpdateCardPackDetailPageInfo();
+            SnapCardPackDetailToNearestPage();
         }
 
         private void TryLoadNextCardPackDetailPage(bool force = false)
@@ -2096,6 +3410,135 @@ namespace CardGame.UI
             StartCoroutine(LoadCardPackDetailPageCoroutine());
         }
 
+        private void SnapCardPackDetailToNearestPage()
+        {
+            if (cardPackDetailScroll == null || currentDetailPack == null || currentDetailPack.Images.Count <= 0 || cardPackDetailDragging)
+            {
+                return;
+            }
+
+            int targetIndex = GetCurrentCardPackDetailPageIndex();
+            JumpToCardPackDetailPage(targetIndex);
+        }
+
+        private int GetCurrentCardPackDetailPageIndex()
+        {
+            if (cardPackDetailScroll == null || currentDetailPack == null || currentDetailPack.Images.Count <= 1)
+            {
+                return 0;
+            }
+
+            float raw = cardPackDetailScroll.horizontalNormalizedPosition * (currentDetailPack.Images.Count - 1);
+            return Mathf.Clamp(Mathf.RoundToInt(raw), 0, currentDetailPack.Images.Count - 1);
+        }
+
+        private IEnumerator AnimateCardPackDetailSnap(int targetIndex)
+        {
+            if (cardPackDetailScroll == null || currentDetailPack == null)
+            {
+                yield break;
+            }
+
+            float from = cardPackDetailScroll.horizontalNormalizedPosition;
+            float to = currentDetailPack.Images.Count <= 1 ? 0f : (float)targetIndex / (currentDetailPack.Images.Count - 1);
+            float elapsed = 0f;
+            const float duration = 0.26f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.unscaledDeltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                cardPackDetailScroll.horizontalNormalizedPosition = Mathf.Lerp(from, to, EaseWpTurnstile(t));
+                UpdateCardPackDetailPageInfo();
+                yield return null;
+            }
+            cardPackDetailScroll.horizontalNormalizedPosition = to;
+            UpdateCardPackDetailPageInfo();
+            cardPackDetailSnapCoroutine = null;
+        }
+
+        private void ChangeCardPackDetailPage(int delta)
+        {
+            if (delta == 0 || currentDetailPack == null || cardPackDetailScroll == null || cardPackDetailDragging)
+            {
+                return;
+            }
+            if (previewOverlay != null && previewOverlay.gameObject.activeSelf)
+            {
+                return;
+            }
+
+            int currentIndex = GetCurrentCardPackDetailPageIndex();
+            int targetIndex = Mathf.Clamp(currentIndex + delta, 0, currentDetailPack.Images.Count - 1);
+            if (targetIndex == currentIndex)
+            {
+                PlayCardPackDetailEdgeBounce(delta);
+                return;
+            }
+
+            JumpToCardPackDetailPage(targetIndex);
+        }
+
+        private void JumpToCardPackDetailPage(int targetIndex)
+        {
+            if (currentDetailPack == null || cardPackDetailScroll == null || currentDetailPack.Images.Count <= 0)
+            {
+                return;
+            }
+
+            targetIndex = Mathf.Clamp(targetIndex, 0, currentDetailPack.Images.Count - 1);
+            if (cardPackDetailSnapCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailSnapCoroutine);
+                cardPackDetailSnapCoroutine = null;
+            }
+            if (cardPackDetailEdgeBounceCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailEdgeBounceCoroutine);
+                cardPackDetailEdgeBounceCoroutine = null;
+            }
+            if (targetIndex >= cardPackDetailLoadedCount - 2)
+            {
+                TryLoadNextCardPackDetailPage(true);
+            }
+            cardPackDetailSnapCoroutine = StartCoroutine(AnimateCardPackDetailSnap(targetIndex));
+        }
+
+        private void PlayCardPackDetailEdgeBounce(int direction)
+        {
+            if (cardPackDetailContent == null)
+            {
+                return;
+            }
+            if (cardPackDetailEdgeBounceCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailEdgeBounceCoroutine);
+            }
+            cardPackDetailEdgeBounceCoroutine = StartCoroutine(AnimateCardPackDetailEdgeBounce(direction));
+        }
+
+        private IEnumerator AnimateCardPackDetailEdgeBounce(int direction)
+        {
+            if (cardPackDetailContent == null)
+            {
+                yield break;
+            }
+
+            Vector2 origin = cardPackDetailContent.anchoredPosition;
+            Vector2 overshoot = origin + new Vector2(direction < 0 ? 28f : -28f, 0f);
+            float elapsed = 0f;
+            const float duration = 0.18f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.unscaledDeltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                float curve = t < 0.5f ? EaseWpTurnstile(t * 2f) : 1f - EaseWpTurnstile((t - 0.5f) * 2f);
+                cardPackDetailContent.anchoredPosition = Vector2.LerpUnclamped(origin, overshoot, curve);
+                yield return null;
+            }
+            cardPackDetailContent.anchoredPosition = origin;
+            cardPackDetailEdgeBounceCoroutine = null;
+        }
+
         private IEnumerator LoadCardPackDetailPageCoroutine()
         {
             cardPackDetailLoading = true;
@@ -2104,6 +3547,7 @@ namespace CardGame.UI
             int end = Mathf.Min(cardPackDetailLoadedCount + CardPackDetailPageSize, currentDetailPack.Images.Count);
             for (int i = cardPackDetailLoadedCount; i < end; i++)
             {
+                int previewIndex = i;
                 var page = CreateRect("Page" + i, cardPackDetailContent);
                 page.anchorMin = new Vector2(0f, 0.5f);
                 page.anchorMax = new Vector2(0f, 0.5f);
@@ -2117,8 +3561,55 @@ namespace CardGame.UI
                 image.sprite = GetCardSprite(currentDetailPack.Images[i]);
 
                 var trigger = page.gameObject.AddComponent<EventTrigger>();
+                Coroutine pressCoroutine = null;
+                bool suppressClick = false;
+                var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+                down.callback.AddListener(_ =>
+                {
+                    if (pressCoroutine != null)
+                    {
+                        StopCoroutine(pressCoroutine);
+                    }
+                    pressCoroutine = StartCoroutine(LongPressPreviewCoroutine(() =>
+                    {
+                        if (image.sprite != null)
+                        {
+                            ShowCardPackPreview(previewIndex);
+                            suppressClick = true;
+                        }
+                    }));
+                });
+                trigger.triggers.Add(down);
+                var up = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
+                up.callback.AddListener(_ =>
+                {
+                    if (pressCoroutine != null)
+                    {
+                        StopCoroutine(pressCoroutine);
+                        pressCoroutine = null;
+                    }
+                });
+                trigger.triggers.Add(up);
+                var exit = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
+                exit.callback.AddListener(_ =>
+                {
+                    if (pressCoroutine != null)
+                    {
+                        StopCoroutine(pressCoroutine);
+                        pressCoroutine = null;
+                    }
+                });
+                trigger.triggers.Add(exit);
                 var click = new EventTrigger.Entry { eventID = EventTriggerType.PointerClick };
-                click.callback.AddListener(_ => ShowPreview(image.sprite));
+                click.callback.AddListener(_ =>
+                {
+                    if (suppressClick)
+                    {
+                        suppressClick = false;
+                        return;
+                    }
+                    ShowCardPackPreview(previewIndex);
+                });
                 trigger.triggers.Add(click);
 
                 if ((i - cardPackDetailLoadedCount) % 4 == 3)
@@ -2136,10 +3627,27 @@ namespace CardGame.UI
             {
                 return;
             }
+            HidePreview();
+            if (cardPackDetailSnapCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailSnapCoroutine);
+                cardPackDetailSnapCoroutine = null;
+            }
+            if (cardPackDetailEdgeBounceCoroutine != null)
+            {
+                StopCoroutine(cardPackDetailEdgeBounceCoroutine);
+                cardPackDetailEdgeBounceCoroutine = null;
+            }
+            cardPackDetailDragging = false;
             currentDetailPack = null;
             cardPackDetailLoadedCount = 0;
             cardPackDetailLoading = false;
             cardPackDetailPanel.gameObject.SetActive(false);
+            UpdateCurrentCardPackActionState();
+            if (cardPackGridScroll != null)
+            {
+                cardPackGridScroll.verticalNormalizedPosition = cardPackGridSavedNormalizedPos;
+            }
             for (int i = cardPackDetailContent.childCount - 1; i >= 0; i--)
             {
                 Destroy(cardPackDetailContent.GetChild(i).gameObject);
@@ -2637,9 +4145,11 @@ namespace CardGame.UI
             var tex = Resources.Load<Texture2D>(resPath);
             if (tex == null)
             {
+                cardPackSpriteLoadFailCount++;
                 return null;
             }
             var sp = Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f));
+            cardPackSpriteLoadSuccessCount++;
             spriteCache[resPath] = sp;
             spriteCacheOrder.Enqueue(resPath);
             while (spriteCacheOrder.Count > SpriteCacheLimit)
@@ -2651,6 +4161,75 @@ namespace CardGame.UI
                 }
             }
             return sp;
+        }
+
+        private void UpdateCardPackHint()
+        {
+            if (cardPackHintText == null)
+            {
+                return;
+            }
+
+            int total = cardPacks.Count;
+            int visible = filteredCardPacks.Count;
+            int favorites = cardPacks.Count(IsCardPackFavorite);
+            int hidden = cardPacks.Count(IsCardPackHidden);
+
+            if (total <= 0)
+            {
+                cardPackHintText.text = "未找到可用卡牌包";
+                return;
+            }
+
+            int rendered = cardPackGridContent != null ? cardPackGridContent.childCount : 0;
+            cardPackHintText.text =
+                $"总 {total} | 当前 {visible} | 收藏 {favorites} | 隐藏 {hidden} | 已渲染 {rendered} | 命中 {cardPackSpriteLoadSuccessCount} 失败 {cardPackSpriteLoadFailCount}";
+        }
+
+        private void RebuildCardPackGridLayout(bool immediate)
+        {
+            if (cardPackGridContent == null)
+            {
+                return;
+            }
+
+            if (immediate)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(cardPackGridContent);
+                return;
+            }
+
+            LayoutRebuilder.MarkLayoutForRebuild(cardPackGridContent);
+        }
+
+        private void UpdateCardPackDetailPageInfo()
+        {
+            if (cardPackDetailPageText == null || currentDetailPack == null || cardPackDetailViewport == null || cardPackDetailScroll == null)
+            {
+                return;
+            }
+
+            int total = Mathf.Max(1, currentDetailPack.Images.Count);
+            int current = Mathf.Clamp(
+                Mathf.RoundToInt(cardPackDetailScroll.horizontalNormalizedPosition * Mathf.Max(0, total - 1)) + 1,
+                1,
+                total);
+            cardPackDetailPageText.text = $"{current}/{total}";
+        }
+
+        private void OnLowMemory()
+        {
+            // Keep only visible UI and release cached sprites to avoid iOS memory pressure black screen.
+            spriteCache.Clear();
+            spriteCacheOrder.Clear();
+            Resources.UnloadUnusedAssets();
+            UpdateCardPackHint();
+        }
+
+        private IEnumerator LongPressPreviewCoroutine(System.Action onLongPress)
+        {
+            yield return new WaitForSecondsRealtime(LongPressDuration);
+            onLongPress?.Invoke();
         }
 
         private IEnumerator EnterGame()
@@ -2708,6 +4287,7 @@ namespace CardGame.UI
         private IEnumerator AnimateTileOut(TileItem tile, float delay)
         {
             yield return new WaitForSeconds(delay);
+            SetTilePivotPreserveFrame(tile, tile.TurnstilePivot);
 
             float elapsed = 0f;
             while (elapsed < tileAnimDuration)
@@ -2718,7 +4298,7 @@ namespace CardGame.UI
                 float rot = Mathf.Lerp(0f, 90f, eased);
                 float depthZ = Mathf.Lerp(0f, -600f, eased);
                 tile.Rect.localRotation = Quaternion.Euler(0f, rot, 0f);
-                tile.Rect.anchoredPosition = tile.HomePos;
+                tile.Rect.anchoredPosition = tile.TurnstileHomePos;
                 Vector3 p = tile.Rect.localPosition;
                 tile.Rect.localPosition = new Vector3(p.x, p.y, depthZ);
                 tile.Group.alpha = Mathf.Lerp(1f, 0f, eased);
@@ -2726,7 +4306,7 @@ namespace CardGame.UI
             }
 
             tile.Rect.localRotation = Quaternion.Euler(0f, 90f, 0f);
-            tile.Rect.anchoredPosition = tile.HomePos;
+            tile.Rect.anchoredPosition = tile.TurnstileHomePos;
             Vector3 finalPos = tile.Rect.localPosition;
             tile.Rect.localPosition = new Vector3(finalPos.x, finalPos.y, -600f);
             tile.Group.alpha = 0f;
@@ -2735,6 +4315,7 @@ namespace CardGame.UI
         private IEnumerator AnimateTileIn(TileItem tile, float delay)
         {
             yield return new WaitForSeconds(delay);
+            SetTilePivotPreserveFrame(tile, tile.TurnstilePivot);
 
             float elapsed = 0f;
             while (elapsed < tileInDuration)
@@ -2745,18 +4326,42 @@ namespace CardGame.UI
                 float rot = Mathf.Lerp(90f, 0f, eased);
                 float depthZ = Mathf.Lerp(-600f, 0f, eased);
                 tile.Rect.localRotation = Quaternion.Euler(0f, rot, 0f);
-                tile.Rect.anchoredPosition = tile.HomePos;
+                tile.Rect.anchoredPosition = tile.TurnstileHomePos;
                 Vector3 p = tile.Rect.localPosition;
                 tile.Rect.localPosition = new Vector3(p.x, p.y, depthZ);
                 tile.Group.alpha = Mathf.Lerp(0f, 1f, eased);
                 yield return null;
             }
 
+            SetTilePivotPreserveFrame(tile, tile.HomePivot);
             tile.Rect.localRotation = tile.HomeRotation;
             tile.Rect.anchoredPosition = tile.HomePos;
             Vector3 finalPos = tile.Rect.localPosition;
             tile.Rect.localPosition = new Vector3(finalPos.x, finalPos.y, 0f);
             tile.Group.alpha = 1f;
+        }
+
+        private void SetTilePivotPreserveFrame(TileItem tile, Vector2 newPivot)
+        {
+            if (tile == null || tile.Rect == null || tile.Rect.pivot == newPivot)
+            {
+                return;
+            }
+
+            SetRectPivotPreservePosition(tile.Rect, newPivot);
+        }
+
+        private void SetRectPivotPreservePosition(RectTransform rect, Vector2 newPivot)
+        {
+            if (rect == null || rect.pivot == newPivot)
+            {
+                return;
+            }
+
+            Vector2 size = rect.rect.size;
+            Vector2 delta = new Vector2((newPivot.x - rect.pivot.x) * size.x, (newPivot.y - rect.pivot.y) * size.y);
+            rect.pivot = newPivot;
+            rect.anchoredPosition += delta;
         }
 
         private IEnumerator AnimateScreen(bool show)
@@ -2808,11 +4413,37 @@ namespace CardGame.UI
                 yield break;
             }
 
+            if (hubPanoramaBg != null)
+            {
+                hubPanoramaBg.rectTransform.anchoredPosition = new Vector2(140f, 0f);
+            }
             for (int i = 0; i < hubListItems.Count; i++)
             {
                 StartCoroutine(AnimateHubItem(hubListItems[i], 0.4f + i * 0.1f));
             }
+            StartCoroutine(AnimateHubPanoramaDrift());
             yield return new WaitForSeconds(1.1f);
+        }
+
+        private IEnumerator AnimateHubPanoramaDrift()
+        {
+            if (hubPanoramaBg == null)
+            {
+                yield break;
+            }
+
+            Vector2 from = hubPanoramaBg.rectTransform.anchoredPosition;
+            Vector2 to = new Vector2(-80f, 0f);
+            float elapsed = 0f;
+            const float duration = 0.7f;
+            while (elapsed < duration)
+            {
+                elapsed += Time.unscaledDeltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                hubPanoramaBg.rectTransform.anchoredPosition = Vector2.Lerp(from, to, EaseWpTurnstile(t));
+                yield return null;
+            }
+            hubPanoramaBg.rectTransform.anchoredPosition = to;
         }
 
         private IEnumerator AnimateHubItem(Text item, float delay)
@@ -2914,6 +4545,36 @@ namespace CardGame.UI
             txt.verticalOverflow = VerticalWrapMode.Overflow;
             txt.color = Color.white;
             return txt;
+        }
+
+        private InputField CreateInputField(string name, Transform parent, string placeholderText, int fontSize)
+        {
+            var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(InputField));
+            go.transform.SetParent(parent, false);
+            var bg = go.GetComponent<Image>();
+            bg.color = new Color(1f, 1f, 1f, 0.08f);
+
+            var input = go.GetComponent<InputField>();
+            input.targetGraphic = bg;
+            input.lineType = InputField.LineType.SingleLine;
+            input.textComponent = CreateText("Text", go.transform, "", fontSize, TextAnchor.MiddleLeft);
+            input.textComponent.rectTransform.anchorMin = new Vector2(0f, 0f);
+            input.textComponent.rectTransform.anchorMax = new Vector2(1f, 1f);
+            input.textComponent.rectTransform.offsetMin = new Vector2(12f, 4f);
+            input.textComponent.rectTransform.offsetMax = new Vector2(-12f, -4f);
+            input.textComponent.horizontalOverflow = HorizontalWrapMode.Wrap;
+            RegisterText(input.textComponent);
+
+            var placeholder = CreateText("Placeholder", go.transform, placeholderText, fontSize, TextAnchor.MiddleLeft);
+            placeholder.rectTransform.anchorMin = new Vector2(0f, 0f);
+            placeholder.rectTransform.anchorMax = new Vector2(1f, 1f);
+            placeholder.rectTransform.offsetMin = new Vector2(12f, 4f);
+            placeholder.rectTransform.offsetMax = new Vector2(-12f, -4f);
+            placeholder.color = new Color(1f, 1f, 1f, 0.35f);
+            RegisterText(placeholder);
+            RegisterMutedText(placeholder);
+            input.placeholder = placeholder;
+            return input;
         }
 
         private static GameObject CreateButton(string name, Transform parent, string label, Color color)
